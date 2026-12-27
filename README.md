@@ -11,12 +11,16 @@ Application de suivi des séances du **Programme 3** (deux profils : Ottman et L
 
 | Fichier | Rôle |
 |---|---|
-| `index.html` | coque de l'application |
-| `app.css` | thème sombre (fond `#0B0F0E`, accent `#B8F36B`) |
+| `index.html` | coque de l'application (même arbre que l'écran Compose : barre haute, contenu, pied, feuilles) |
+| `app.css` | thème identique à l'APK : fond `#090A0E`, cartes `#1C1D25`, feuilles `#171821`, accents `#FF7954` (Ottman) / `#C799FF` (Laura), verre `LiquidDroid` |
 | `program.js` | le programme (2 profils × 4 séances : échauffement, renforcement, cardio, retour au calme) |
-| `engine.js` | moteur : XP, niveaux, rangs, séances comptées, annulation de série, Duo, CSV, validation du journal |
-| `app.js` | interface : Séance, Duo, Suivi, Mon évolution, Réglages, dialogues, impression des bilans |
-| `manifest.webmanifest`, `sw.js`, `icons/` | installation sur l'écran d'accueil et hors ligne |
+| `engine.js` | moteur : XP, niveaux, rangs, séances comptées, annulation de série, Duo, CSV, validation du journal (portage direct de `Journal.kt`, `Evolution.kt`, `Cancel.kt`, `Duo.kt`, `SetCsv.kt`) |
+| `progress.js` | courbes, séries par exercice, résumés de séance et de semaine (`Progress.kt`, `ExerciseHistory.kt`, `SessionRecap.kt`) |
+| `skins.js` | sceaux et portraits des 7 rangs, tirages de l'accent (`Sceau.kt`, `Ranks.kt`) |
+| `coach.js` | consignes d'exécution, astuces du coach, vidéos et démos (`Coach.kt`, `VideoGuide.kt`, `Demo.kt`) |
+| `app.js` | interface : Accueil, Séance, Duo, Suivi, Mon évolution, Réglages, feuilles, promotion, impression des bilans |
+| `fonts/anton.ttf`, `img/`, `licences/` | police Anton, portraits et démos WorkoutX, licences |
+| `manifest.webmanifest`, `sw.js`, `icons/` | installation sur l'écran d'accueil et hors ligne (`titan-p3-v2`) |
 
 ## Barème
 

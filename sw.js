@@ -1,8 +1,19 @@
 // Titan · Programme 3 — service worker (coque hors ligne)
-const CACHE = 'titan-p3-v1';
+const CACHE = 'titan-p3-v2';
 const ASSETS = [
   './', './index.html', './app.css', './app.js', './program.js', './engine.js',
+  './skins.js', './coach.js', './progress.js',
   './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png',
+  './fonts/anton.ttf', './img/ottman.webp', './img/laura.webp',
+  './img/demo/demo_cable_external_rotation_start.webp', './img/demo/demo_cable_external_rotation_peak.webp',
+  './img/demo/demo_rowing_machine_start.webp', './img/demo/demo_rowing_machine_peak.webp',
+  './img/demo/demo_chest_press_machine_start.webp', './img/demo/demo_chest_press_machine_peak.webp',
+  './img/demo/demo_dumbbell_shoulder_press_start.webp', './img/demo/demo_dumbbell_shoulder_press_peak.webp',
+  './img/demo/demo_jumping_jacks_start.webp', './img/demo/demo_jumping_jacks_peak.webp',
+  './img/demo/demo_mountain_climbers_start.webp', './img/demo/demo_mountain_climbers_peak.webp',
+  './img/demo/demo_leg_press_start.webp', './img/demo/demo_leg_press_peak.webp',
+  './img/demo/demo_seated_cable_row_start.webp', './img/demo/demo_seated_cable_row_peak.webp',
+  './licences/anton-LICENSE.txt', './licences/liquiddroid-LICENSE.txt',
 ];
 
 self.addEventListener('install', (e) => {
