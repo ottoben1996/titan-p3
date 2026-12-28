@@ -50,11 +50,15 @@ function T(s, size = 15, color = '#fff', bold = false, o = {}) {
 }
 
 /* ---------- stockage ---------- */
+let LOAD_BROKEN = null;
 function loadJournal() {
   let raw = null;
   try { raw = localStorage.getItem(KEY); } catch (e) { /* stockage indisponible */ }
   if (!raw) return E.newJournal();
   try { return E.normalize(JSON.parse(raw)); } catch (e) {
+    // Comme l'application Android : l'original reste intact, on affiche l'écran de restauration
+    // au lieu de repartir sur un journal vide qui l'effacerait.
+    LOAD_BROKEN = { raw, err: String((e && e.message) || e).slice(0, 160) };
     try { localStorage.setItem(KEY + '-illisible', raw); } catch (e2) { /* rien */ }
     return E.newJournal();
   }
@@ -67,7 +71,7 @@ const META_D = loadMeta();
 function saveMeta() { try { localStorage.setItem(META, JSON.stringify(META_D)); } catch (e) { /* rien */ } }
 
 const S = {
-  j: loadJournal(), page: 'home', returnPage: 'home', sheet: null, sh: {}, promo: null,
+  j: loadJournal(), broken: LOAD_BROKEN, page: 'home', returnPage: 'home', sheet: null, sh: {}, promo: null,
   toast: '', now: Date.now(), seen: null, importRaw: null, installEvt: null, wake: null,
   _view: '', _bdKey: '', _promoKey: null, histDay: null, curveOpen: false, _cycle: {}, bareme: false,
   restNotes: !!META_D.restNotes,
@@ -79,6 +83,7 @@ function setSeen(seen) {
   try { localStorage.setItem(SEENK, JSON.stringify(seen)); } catch (e) { /* rien */ }
 }
 function initSeen() {
+  if (S.broken) return;
   let seen = loadSeen();
   if (!seen || typeof seen !== 'object') seen = {};
   for (const u of [0, 1]) if (typeof seen[u] !== 'number') seen[u] = currentRang(S.j, u);
@@ -88,13 +93,14 @@ function initSeen() {
 function initSeenFor(jj) { setSeen({ 0: currentRang(jj, 0), 1: currentRang(jj, 1) }); }
 initSeen();
 
-function persist() { try { localStorage.setItem(KEY, E.encode(S.j)); } catch (e) { /* rien */ } }
+function persist() { if (S.broken) return; try { localStorage.setItem(KEY, E.encode(S.j)); } catch (e) { /* rien */ } }
 function checkPromotion() {
+  if (S.broken) return;
   const u = S.j.who, ev0 = E.evolution(S.j.profiles[u], u), vu = S.seen[u];
   if (typeof vu === 'number' && E.rangFranchi(vu, ev0.rang)) S.promo = { u, rang: ev0.rang };
   if (ev0.rang > (typeof vu === 'number' ? vu : -1)) setSeen({ ...S.seen, [u]: ev0.rang });
 }
-function commit(next) { S.j = next; persist(); checkPromotion(); }
+function commit(next) { if (S.broken) return; S.j = next; persist(); checkPromotion(); }
 function save(next) { commit(next); render(); }
 
 const j = () => S.j;
@@ -874,7 +880,7 @@ function trainingView(duo) {
       + `<span class="grow"><span style="display:block">${T(hasVid ? 'Vidéo et conseils' : 'Conseils d’exécution', 13, ac, true)}</span><span style="display:block">${T(coachingTip(d, E.pos(r)), 14, '#fff')}</span></span>`
       + (hasVid ? `<span class="pa" style="background:${rgba(ac, .15)};color:${ac}">${ic('play')}</span>` : T('›', 24, ac, true)) + '</button>';
     v += '<div style="height:10px"></div>';
-    if (!duo && window.innerWidth >= 360) v += dialHtml(e, t, step, label, timer, lft);
+    if (!duo) v += dialHtml(e, t, step, label, timer, lft);
     else v += targetCardHtml(e, t, step, label, timer, lft);
     if (timer == null && !rest && (t.seconds > 0 || t.reps > 0)) {
       v += '<div style="height:8px"></div><div class="chips" style="width:100%">';
@@ -969,6 +975,9 @@ function demoHtml(e) {
 
 function targetSheet(n, log) {
   const d = day(), r = run(), sh = S.sh;
+  // Série disparue entre l'ouverture de la feuille et son rendu (annulation, changement de profil…) :
+  // on retombe sur la cible de l'exercice au lieu de planter.
+  if (log && !(r.logs && r.logs[n])) { log = false; n = (d.steps[n] || d.steps[0]).index; }
   const index = log ? d.steps[n].index : n;
   const e = d.exercises[index], ac = accent();
   const current = log ? r.logs[n].actual : E.target(d, index, r);
@@ -1390,6 +1399,7 @@ function copyList() {
   return out.sort((a, b) => b.date - a.date);
 }
 function dailyCopy() {
+  if (S.broken) return;
   try {
     const key = COPY_PREFIX + today();
     if (!localStorage.getItem(key)) {
@@ -1629,12 +1639,15 @@ function importFile(input) {
 function restoreFrom(raw) {
   const other = S.importRaw; if (!other) return;
   const next = E.expired(other.journal, Date.now());
-  if (!other.broken) { try { localStorage.setItem(COPY_PREFIX + today() + '-avant', E.encode(S.j)); } catch (e) { /* plein */ } }
+  const wasBroken = !!S.broken;
+  if (!other.broken && !wasBroken) { try { localStorage.setItem(COPY_PREFIX + today() + '-avant', E.encode(S.j)); } catch (e) { /* plein */ } }
+  if (wasBroken) { try { localStorage.removeItem(KEY + '-illisible'); } catch (e) { /* rien */ } }
   S.sheet = null; S.importRaw = null; S.sh = {}; S.promo = null;
+  S.broken = null; S._bdKey = '';
   S.j = next; persist(); initSeenFor(next);
   S.page = 'home';
   render();
-  toast('Les deux profils ont été restaurés.');
+  toast(wasBroken ? 'Les deux profils ont été restaurés.' : 'Les deux profils ont été restaurés.');
 }
 
 const ACT = {
@@ -1650,6 +1663,11 @@ const ACT = {
   starthere: el => { const pos = Number(el.dataset.pos); if (pos === E.pos(run())) start(S.page === 'duo'); else openSheet('jump:' + pos); },
   nextweek: () => nextWeek(),
   nextgo: () => { const p = prof(); if (p.w >= 799) { closeSheet(); return; } const next = E.selectWeek(p, p.w + 1); S.sheet = null; S.sh = {}; commit(E.expired(E.updateProfile(S.j, next), Date.now())); go('home'); },
+  exportraw: () => {
+    if (!S.broken) return;
+    try { download('Titan-P3-illisible.json', S.broken.raw, 'application/json'); toast('Journal illisible exporté'); }
+    catch (e) { toast('Échec de l’écriture. Vérifie l’espace disponible.'); }
+  },
   togg: el => {
     const k = el.dataset.k;
     if (k === 'restnotes') {
@@ -1718,7 +1736,7 @@ const ACT = {
     S.sheet = null; S.sh = {};
     save(E.updateRun(S.j, E.record(d, r, now, false, actual)));
   },
-  jumpto: el => { const i = Number(el.dataset.i); S.sheet = null; S.sh = {}; const r = run().jump ? null : null; save(E.updateRun(S.j, E.jump(run(), i))); start(S.page === 'duo'); },
+  jumpto: el => { const i = Number(el.dataset.i); S.sheet = null; S.sh = {}; save(E.updateRun(S.j, E.jump(run(), i))); start(S.page === 'duo'); },
   gene: el => addPain(el.dataset.t, el.dataset.ex),
   advice: () => { const d = day(), r = run(), index = d.steps[E.pos(r)].index; const adv = PR.loadAdvice(S.j, index); if (!adv || adv.kg == null) return; const nr = PR.withSetLoad(d, r, index, adv.kg); if (nr) save(E.updateRun(S.j, nr)); },
   reuse: el => { const d = day(), r = run(), index = d.steps[E.pos(r)].index; const last = PR.lastSetLoad(S.j, index); if (!last) return; const nr = PR.withSetLoad(d, r, index, last.kg); if (nr) save(E.updateRun(S.j, nr)); },
@@ -1740,6 +1758,7 @@ const ACT = {
   wcycle: el => { const p = prof(); S.sh.wCycle = Math.min(99, Math.max(0, (S.sh.wCycle ?? Math.floor(p.w / 8)) + Number(el.dataset.d))); render(); },
   chooseweek: el => { const i = Number(el.dataset.w); const next = E.selectWeek(prof(), i); S.sheet = null; S.sh = {}; save(E.updateProfile(S.j, next)); },
   vidtoggle: () => { S.sh.vid = !S.sh.vid; render(); },
+  bareme: () => { S.bareme = !S.bareme; render(); },
   demo: el => { S.sh.demoEnd = Number(el.dataset.e) === 1; S.sh.demoPlay = false; render(); },
   demoplay: () => { S.sh.demoPlay = !S.sh.demoPlay; render(); },
   today: () => { S.sh.mDate = today(); S.sh.mError = ''; S.sh.mConfirm = false; render(); },
@@ -1822,6 +1841,24 @@ function bindHold() {
   btn.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); finish(); } });
 }
 
+function brokenView() {
+  const b = S.broken;
+  const top = topBar({ home: true, end: '' });
+  let v = '<div class="pad22"><div style="height:12px"></div>';
+  v += `<div style="display:block">${T('Lecture du journal impossible', 24, '#fff', true)}</div><div style="height:10px"></div>`;
+  v += `<div style="display:block">${T('L’original est conservé. Restaure une sauvegarde Titan P3 pour reprendre.', 15, 'var(--soft)')}</div>`;
+  if (b && b.err) v += `<div style="display:block">${T('Cause : ' + b.err, 13, 'var(--soft)')}</div>`;
+  v += '<div style="height:18px"></div>';
+  v += `<button class="action" data-act="exportraw"><span>Exporter le journal illisible</span></button>`;
+  v += '<div style="height:8px"></div>';
+  v += `<label class="action ghost" style="cursor:pointer"><span>Restaurer un fichier</span><input type="file" accept="application/json,text/plain,.json" data-act="importfile" style="display:none"></label>`;
+  v += '<div style="height:12px"></div>';
+  v += `<div style="display:block">${T('Titan conserve une copie par jour d’utilisation, sur sept jours enregistrés. La désinstallation efface aussi ces copies.', 14, 'var(--soft)')}</div>`;
+  v += `<button class="link" data-act="sheet" data-s="copies" style="margin-left:-12px">Voir les copies locales</button>`;
+  v += '<div style="height:24px"></div></div>';
+  return { top, view: v, tail: '' };
+}
+
 function render() {
   const u = S.j.who, ac = K.tint(u), root = document.documentElement.style;
   root.setProperty('--accent', ac);
@@ -1830,17 +1867,19 @@ function render() {
   document.body.classList.toggle('nomotion', !!(META_D.motion || matchMedia('(prefers-reduced-motion: reduce)').matches));
 
   let v;
-  if (S.page === 'home') v = homeView();
+  if (S.broken) v = brokenView();
+  else if (S.page === 'home') v = homeView();
   else if (S.page === 'week') v = weekView();
   else if (S.page === 'evolution') v = evolutionView();
   else if (S.page === 'settings') v = settingsView();
   else if (S.page === 'duo') v = trainingView(true);
   else v = trainingView(false);
 
-  const bdKey = S.page + ':' + u;
+  const bdKey = (S.broken ? 'broken' : S.page) + ':' + u;
   if (bdKey !== S._bdKey) {
     S._bdKey = bdKey;
-    if (S.page === 'home') backdropEl.innerHTML = `<img class="hero" src="${K.portraitSrc(u)}" alt=""><div class="hero-v"></div><div class="hero-h"></div><div class="dimmer" id="dimmer"></div>`;
+    if (S.broken) backdropEl.innerHTML = `<div class="dimmer" id="dimmer"></div>`;
+    else if (S.page === 'home') backdropEl.innerHTML = `<img class="hero" src="${K.portraitSrc(u)}" alt=""><div class="hero-v"></div><div class="hero-h"></div><div class="dimmer" id="dimmer"></div>`;
     else backdropEl.innerHTML = `<div style="position:absolute;inset:0;background:radial-gradient(750px 750px at 350px 0px, ${rgba(ac, .23)} 0%, rgba(0,0,0,0) 100%)"></div>`;
   }
 
@@ -1857,7 +1896,14 @@ function render() {
     const body = sheetEl.querySelector('.body');
     const keepSheet = (S._sheet === S.sheet && body) ? body.scrollTop : 0;
     sheetRoot.classList.add('on');
-    sheetEl.innerHTML = `<div class="handle"></div><div class="body">${sheetHtml(S.sheet)}</div>`;
+    let sheetBody;
+    try { sheetBody = sheetHtml(S.sheet); }
+    catch (err) {
+      console.error(err);
+      sheetBody = `<div style="display:block">${T('Cette feuille n’a pas pu s’ouvrir.', 18, '#fff', true)}</div>`
+        + `<div style="height:12px"></div><button class="action" data-act="sheetclose">Fermer</button>`;
+    }
+    sheetEl.innerHTML = `<div class="handle"></div><div class="body">${sheetBody}</div>`;
     S._sheet = S.sheet;
     if (keepSheet) { const nb = sheetEl.querySelector('.body'); if (nb) nb.scrollTop = keepSheet; }
     bindHold();
@@ -1943,6 +1989,7 @@ loadLicenses();
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   S.now = Date.now();
+  if (S.broken) { render(); return; }
   const updated = E.expired(S.j, S.now);
   if (updated !== S.j) { S.j = updated; persist(); }
   render();
@@ -1951,6 +1998,15 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('beforeinstallprompt', ev => { ev.preventDefault(); S.installEvt = ev; if (S.page === 'settings') render(); });
 window.addEventListener('resize', () => { if (S.page === 'tempo' || S.page === 'duo') render(); else if (S.page === 'settings' && S.installEvt) render(); });
 if ('serviceWorker' in navigator) {
+  // Une nouvelle version publiée (sw.js modifié) prend la main : on recharge une fois pour que
+  // les modules déjà chargés ne restent pas en mémoire. Jamais au premier chargement.
+  const alreadyControlled = !!navigator.serviceWorker.controller;
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!alreadyControlled || reloading) return;
+    reloading = true;
+    location.reload();
+  });
   window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => { /* hors ligne non disponible */ }); });
 }
 render();

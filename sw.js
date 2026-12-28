@@ -1,5 +1,5 @@
 // Titan · Programme 3 — service worker (coque hors ligne)
-const CACHE = 'titan-p3-v2';
+const CACHE = 'titan-p3-v3';
 const ASSETS = [
   './', './index.html', './app.css', './app.js', './program.js', './engine.js',
   './skins.js', './coach.js', './progress.js',

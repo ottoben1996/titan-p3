@@ -32,12 +32,15 @@ body {
 }
 button, input, textarea, select { font: inherit; color: inherit; }
 button { background: none; border: 0; padding: 0; margin: 0; cursor: pointer; text-align: inherit; }
+/* Pas de zoom par double-tap sur iOS ni de sélection de texte sur les commandes. */
+button, input, textarea, select { touch-action: manipulation; }
+button, .link, .chipbtn, .action { -webkit-user-select: none; user-select: none; }
 button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 img { -webkit-user-drag: none; user-select: none; }
 hr { border: 0; height: 1px; background: var(--edge); margin: 0; }
 
 /* ---------- structure ---------- */
-#app { position: fixed; inset: 0; overflow: hidden; background: var(--night); display: flex; justify-content: center; }
+#app { position: fixed; top: 0; left: 0; right: 0; height: 100%; height: 100dvh; overflow: hidden; background: var(--night); display: flex; justify-content: center; }
 #backdrop { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
 .hero { position: absolute; top: 0; left: 0; width: 100%; height: 408px; object-fit: cover; object-position: top center; }
 .hero-v { position: absolute; top: 0; left: 0; width: 100%; height: 409px;
@@ -47,7 +50,7 @@ hr { border: 0; height: 1px; background: var(--edge); margin: 0; }
 .dimmer { position: absolute; inset: 0; background: #090A0E; opacity: 0; }
 #screen { position: relative; display: flex; flex-direction: column; width: 100%; max-width: 600px; height: 100%;
   padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
-#view { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+#view { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; scrollbar-width: none; }
 #view::-webkit-scrollbar { display: none; }
 .t { display: inline; white-space: pre-wrap; }
 .row { display: flex; align-items: center; }

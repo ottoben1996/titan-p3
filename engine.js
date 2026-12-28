@@ -278,20 +278,27 @@ export function lastExerciseWeek(p, dayIndex, day, index) {
 }
 
 /* ---------- CSV (portage de SetCsv.kt) ---------- */
-export function setsCsv(j) {
+// Horodatage au format de l'application Android : aaaa-MM-jj HH:mm:ss +HH:MM (ou Z).
+function csvStamp(ms, zoneMin) {
+  const d = new Date(ms + zoneMin * 60000);
+  const p2 = n => String(n).padStart(2, '0');
+  const off = zoneMin === 0 ? 'Z' : (zoneMin > 0 ? '+' : '-') + p2(Math.floor(Math.abs(zoneMin) / 60)) + ':' + p2(Math.abs(zoneMin) % 60);
+  return d.getUTCFullYear() + '-' + p2(d.getUTCMonth() + 1) + '-' + p2(d.getUTCDate()) + ' ' + p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes()) + ':' + p2(d.getUTCSeconds()) + ' ' + off;
+}
+export function setsCsv(j, zoneMin) {
   const who = j.who, p = j.profiles[who], days = PLAN[who];
   const rows = [['Profil', 'Cycle', 'Semaine', 'Séance', 'Horodatage', 'Phase', 'Exercice', 'Série ou tour', 'Côté',
     'Unité de charge', 'Charge prévue', 'Charge saisie', 'Répétitions prévues', 'Répétitions saisies',
     'Secondes prévues', 'Secondes saisies']];
   const start = Math.floor(p.w / 8) * 8;
-  const pad = n => String(n).padStart(2, '0');
+  const zone = zoneMin ?? -new Date().getTimezoneOffset();
   for (let w = start; w < start + 8; w++) {
     const week = p.weeks[w]; if (!week) continue;
     for (const dIdx of Object.keys(week.sessions ?? {}).map(Number).sort((a, b) => a - b)) {
       const run = week.sessions[dIdx]; const day = days[dIdx];
       for (const k of Object.keys(run.logs).map(Number).sort((a, b) => a - b)) {
         const step = day.steps[k]; const ex = day.at(k); const a = run.logs[k].actual;
-        const when = run.logs[k].at > 0 ? new Date(run.logs[k].at).toISOString() : '';
+        const when = run.logs[k].at > 0 ? csvStamp(run.logs[k].at, zone) : '';
         rows.push([ATHLETES[who], Math.floor(w / 8) + 1, w % 8 + 1, dIdx + 1, when, day.section(step.index), ex.name,
           step.round, step.side === 0 ? 'Gauche' : step.side === 1 ? 'Droite' : '',
           weighted(ex) ? kgUnit(ex) : '', weighted(ex) ? num(ex.kg) : '', weighted(ex) ? num(a.kg) : '',
