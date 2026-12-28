@@ -12,7 +12,7 @@ export const SKINS = [
 ];
 
 export const tint = u => (u === 0 ? '#FF7954' : '#C799FF');
-export const portraitSrc = u => (u === 0 ? 'img/ottman.webp' : 'img/laura.webp');
+export const portraitSrc = u => (u === 0 ? 'img/ember.svg' : 'img/iris.svg');
 
 let uid = 0;
 const n = v => (+v.toFixed(2));

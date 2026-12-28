@@ -35,6 +35,7 @@ export function updateRun(j, run) { return updateProfile(j, saveRun(j.profiles[j
 export function curDay(j) { return PLAN[j.who][j.profiles[j.who].d]; }
 export function selectDay(p, d) { return { ...p, d }; }
 export function selectWeek(p, w) {
+  if (!Number.isInteger(w)||w<0||w>799) throw new RangeError('Semaine hors limite');
   const records = p.weeks[w]?.sessions ?? {};
   let d = 0; while (d < 4 && records[d]?.finished > 0) d++; if (d > 3) d = 0;
   return { ...p, w, d };
@@ -144,8 +145,8 @@ export function comptee(day, run) {
     return i < day.steps.length && day.steps[i].index >= from && day.steps[i].index < to;
   });
 }
-export const bilan = wk => !!wk && (Object.keys(wk.values).length > 0 || (wk.measured ?? '') !== '' || (wk.notes ?? '') !== '');
-export const completedCount = wk => Object.values(wk?.sessions ?? {}).filter(r => r && r.finished > 0 && Object.keys(r.logs).length > 0).length;
+export const bilan = wk => !!wk && (Object.keys(wk.values).length > 0 || (wk.measured ?? '') !== '' || (wk.notes ?? '').trim() !== '');
+
 export function weekComptees(wk, u) {
   let n = 0;
   for (let d = 0; d < 4; d++) if (comptee(PLAN[u][d], wk?.sessions?.[d])) n++;
@@ -196,7 +197,7 @@ export function detailSemaine(p, u, week) {
     if (wk) for (let d = 0; d < 4; d++) if (comptee(days[d], wk.sessions?.[d])) n++;
     if (n >= 1) serie++; else serie = 0;
     if (w === week) {
-      if (n === 0) return [];
+      if (n === 0) return bilan(wk) ? [['Bilan de la semaine',15]] : [];
       const out = [[n === 1 ? 'Séance comptée' : n + ' séances comptées', 25 * n]];
       if (n >= 3) out.push(['Objectif de la semaine', 20]);
       if (n === 4) out.push(['Semaine complète', 30]);
@@ -230,19 +231,18 @@ export function cycle(ev, week) {
   for (let i = 0; i < 8; i++) {
     const idx = start + i;
     const g = ev.xpSemaine[idx];
-    if (g !== undefined) sum += g;
+    if (g !== undefined && idx <= week) sum += g;
     out.push((g !== undefined && idx <= week) ? sum : null);
   }
   return { sum, values: out };
 }
 
 /* ---------- Duo ---------- */
-export function duoWeek(j) {
-  const index = Math.min(...j.profiles.map(p => p.w));
+export function duoWeek(j, index = Math.min(...j.profiles.map(p => p.w))) {
   const weeks = j.profiles.map(p => p.weeks[index] ?? newWeek());
-  const previous = Math.min(...j.profiles.map(p => completedCount(p.weeks[index - 1])));
+  const previous = Math.min(...j.profiles.map((p,u) => weekComptees(p.weeks[index - 1],u)));
   const targetN = Math.min(3, Math.max(1, previous));
-  const counts = weeks.map(w => completedCount(w));
+  const counts = weeks.map((w,u) => weekComptees(w,u));
   const achieved = counts.every(n => n >= targetN);
   const goal = targetN === 1 ? 'Une séance chacun' : targetN + ' séances chacun';
   let message;
@@ -311,36 +311,97 @@ export function setsCsv(j, zoneMin) {
 }
 
 /* ---------- chargement / validation ---------- */
+// Appliquer les mêmes limites que Journal.decode avant toute écriture.
+// On conserve les valeurs par défaut des sauvegardes antérieures, sans ignorer les clés inconnues.
 export function normalize(raw) {
-  if (!raw || typeof raw !== 'object') throw new Error('Journal illisible');
-  if (raw.format !== FORMAT) throw new Error('Format inconnu : ' + String(raw.format));
-  if (!Array.isArray(raw.profiles) || raw.profiles.length !== 2) throw new Error('Deux profils attendus');
-  if (![0, 1].includes(raw.who)) throw new Error('Profil actif invalide');
-  const j = { ...newJournal(), ...raw };
-  j.profiles = raw.profiles.map((p, u) => {
-    const prof = { ...newProfile(), ...p };
-    if (!(prof.w >= 0 && prof.w <= 799) || !(prof.d >= 0 && prof.d <= 3)) throw new Error('Semaine invalide');
-    prof.weeks = {};
-    for (const [k, wk] of Object.entries(p.weeks ?? {})) {
-      const w = Number(k);
-      if (!(w >= 0 && w <= 799)) throw new Error('Semaine hors limite');
-      const week = { ...newWeek(), ...wk };
-      week.sessions = {};
-      for (const [dk, run] of Object.entries(wk?.sessions ?? {})) {
-        const d = Number(dk);
-        if (!(d >= 0 && d <= 3)) continue;
-        const r = { ...newRun(), ...run };
-        r.skipped = Array.isArray(run?.skipped) ? run.skipped.filter(x => Number.isInteger(x)) : [];
-        r.logs = {}; for (const [lk, en] of Object.entries(run?.logs ?? {})) r.logs[Number(lk)] = { actual: { kg: 0, reps: 0, seconds: 0, ...(en?.actual ?? {}) }, at: en?.at ?? 0 };
-        r.custom = {}; for (const [ck, t] of Object.entries(run?.custom ?? {})) r.custom[Number(ck)] = { kg: 0, reps: 0, seconds: 0, ...t };
-        week.sessions[d] = r;
-      }
-      week.values = {}; for (const [vk, val] of Object.entries(wk?.values ?? {})) week.values[Number(vk)] = Number(val);
-      prof.weeks[w] = week;
+  let where = 'Journal';
+  function check(condition, field) {
+    if (!condition) throw new Error(where + ' · ' + field);
+  }
+  function object(value, field) {
+    check(value && typeof value === 'object' && !Array.isArray(value), field);
+    return value;
+  }
+  function shape(v, model) {
+    for (const k of Object.keys(object(v, 'objet attendu'))) check(Object.hasOwn(model,k), 'champ inconnu ' + k);
+    return {...model,...v};
+  }
+  const int = (v, max=Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(v) && v>=0 && v<=max;
+  function entries(v, max, field) {
+    const rows = Object.entries(object(v,field));
+    for (const [k] of rows) check(int(+k,max) && String(+k)===k,field);
+    return rows;
+  }
+  const string = (v,n) => typeof v==='string' && v.length<=n;
+  function readTarget(t,e) {
+    const v=shape(t,{kg:0,reps:0,seconds:0});
+    check(Number.isFinite(v.kg) && v.kg>=0 && v.kg<=1500 && (weighted(e)||v.kg===0),'charge invalide');
+    check(int(v.reps,999) && (v.reps>0)===(e.reps>0),'répétitions invalides');
+    check(int(v.seconds,14400) && (v.seconds>0)===(e.seconds>0),'durée invalide');
+    return v;
+  }
+  function readRun(rawRun,day) {
+    const r=shape(rawRun,newRun());
+    check(int(r.energy,5),'énergie attendue entre 0 et 5');
+    check(int(r.effort,10),'effort attendu entre 0 et 10');
+    check(int(r.started)&&int(r.finished),'horodatage invalide');
+    check(string(r.note,2000)&&string(r.pain,1000),'note ou gêne invalide');
+    const n=day.steps.length;
+    check(Array.isArray(r.skipped)&&r.skipped.every(k=>int(k,n-1)),'étapes ignorées invalides');
+    const used=new Set(r.skipped);
+    r.logs=Object.fromEntries(entries(r.logs,n-1,'étape invalide').map(([k,value])=>{
+      const entry=shape(value,{actual:null,at:null});
+      check(int(entry.at),'date de série invalide');
+      used.add(+k);
+      return [k,{actual:readTarget(entry.actual,day.at(+k)),at:entry.at}];
+    }));
+    check(used.size===pos(r) && [...used].every(k=>k<used.size) && done(r)===(used.size===n),'étapes incohérentes');
+    r.custom=Object.fromEntries(entries(r.custom,day.exercises.length-1,'exercice invalide')
+      .map(([k,t])=>[k,readTarget(t,day.exercises[k])]));
+    if (r.timer!==null) {
+      const t=shape(r.timer,{rest:null,total:null,deadline:null,paused:0});
+      check(!done(r) && typeof t.rest==='boolean' && int(t.total,14400) && t.total>0 &&
+        int(t.paused,t.total) && int(t.deadline),'chrono invalide');
+      r.timer=t;
     }
-    return prof;
+    return r;
+  }
+  const j=shape(raw,newJournal());
+  check(raw.format===FORMAT,'format inconnu');
+  check(Array.isArray(raw.profiles) && raw.profiles.length===2,'deux profils attendus');
+  check(int(j.who,1),'profil actif invalide');
+  for(const k of ['sound','vibration','voice','awake']) check(typeof j[k]==='boolean',k);
+  j.profiles=j.profiles.map((profile,u)=>{
+    where=ATHLETES[u];
+    const p=shape(profile,newProfile());
+    check(int(p.w,799)&&int(p.d,3),'semaine ou séance invalide');
+    p.weeks=Object.fromEntries(entries(p.weeks,799,'semaine hors limite').map(([k,week])=>{
+      const location=ATHLETES[u]+' · '+weekName(+k);
+      where=location;
+      const wk=shape(week,newWeek());
+      check(string(wk.notes,3000)&&string(wk.coach,3000),'notes invalides');
+      if(wk.measured!=='') {
+        const d=new Date(wk.measured);
+        check(string(wk.measured,10)&&Number.isFinite(+d)&&d.toISOString().slice(0,10)===wk.measured,'date invalide');
+      }
+      for(const [,v] of entries(wk.values,MEASURES.length-1,'mesure inconnue'))
+        check(Number.isFinite(v) && v>=0.1 && v<=999,'mesure invalide');
+      wk.sessions=Object.fromEntries(entries(wk.sessions,3,'séance invalide').map(([d,r])=>{
+        where=location+' · séance '+(+d+1);
+        return [d,readRun(r,PLAN[u][d])];
+      }));
+      return [k,wk];
+    }));
+    return p;
   });
   return j;
+}
+
+export function sessionState(d,r) {
+  if (!r || !done(r)) return r?.started ? 'En cours' : 'Non commencée';
+  if (comptee(d,r)) return 'Comptée';
+  const keys=Object.keys(r.logs);
+  return keys.length && keys.every(k=>d.steps[k].index<WARM.length) ? 'Échauffement seul' : 'Non comptée';
 }
 
 export function encode(j) {

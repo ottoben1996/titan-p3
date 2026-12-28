@@ -1,4 +1,6 @@
-// Titan · Programme 3 — interface web (version 1.6.2, portage fidèle de l'interface Compose Android)
+// Titan · Programme 3 — interface web (version 1.7.0, portage fidèle de l'interface Compose Android)
+import { writer, Conflict } from './storage.js';
+import { overview, preview } from './season.js';
 import * as P from './program.js';
 import * as E from './engine.js';
 import * as PR from './progress.js';
@@ -50,11 +52,11 @@ function T(s, size = 15, color = '#fff', bold = false, o = {}) {
 }
 
 /* ---------- stockage ---------- */
-let LOAD_BROKEN = null;
+let LOAD_BROKEN = null, initialRaw=null;
 function loadJournal() {
   let raw = null;
-  try { raw = localStorage.getItem(KEY); } catch (e) { /* stockage indisponible */ }
-  if (!raw) return E.newJournal();
+  try { raw = initialRaw = localStorage.getItem(KEY); } catch (e) { /* stockage indisponible */ }
+  if (raw===null) return E.newJournal();
   try { return E.normalize(JSON.parse(raw)); } catch (e) {
     // Comme l'application Android : l'original reste intact, on affiche l'écran de restauration
     // au lieu de repartir sur un journal vide qui l'effacerait.
@@ -93,14 +95,48 @@ function initSeen() {
 function initSeenFor(jj) { setSeen({ 0: currentRang(jj, 0), 1: currentRang(jj, 1) }); }
 initSeen();
 
-function persist() { if (S.broken) return; try { localStorage.setItem(KEY, E.encode(S.j)); } catch (e) { /* rien */ } }
+const journalWriter=writer(KEY, initialRaw);
+let saving=0, revision=0, failed=false, conflict=false, restoring=false;
+function saveStatus() {
+  const box=document.getElementById('storageStatus');
+  box.hidden=!(failed||conflict||restoring||saving);
+  box.innerHTML=conflict
+    ? 'Journal modifié ailleurs. Cette fenêtre ne peut plus écraser la nouvelle version. <button data-act="exportlocal">Exporter ma copie</button><button data-act="reload">Relire le journal</button>'
+    : failed ? 'Enregistrement en attente. <button data-act="retry">Réessayer</button><button data-act="exportlocal">Exporter ma copie</button>'
+    : restoring ? 'Restauration en cours…' : 'Enregistrement…';
+}
+function persist() {
+  if(S.broken||conflict||restoring) return;
+  const stamp=++revision, journal=S.j;
+  saving++; saveStatus();
+  journalWriter.write(E.encode(journal)).then(()=>{
+    if(stamp===revision){
+      failed=false;
+      checkPromotion();
+      if(S.promo)render();
+    }
+  }).catch(err=>{
+    if(err instanceof Conflict) conflict=true;
+    if(stamp===revision) failed=true;
+  }).finally(()=>{saving--;saveStatus();});
+}
+window.addEventListener('beforeunload',event=>{
+  if(failed||saving||restoring){event.preventDefault();event.returnValue='';}
+});
+window.addEventListener('storage',event=>{
+  if(event.key!==KEY && event.key!==null)return;
+  if(journalWriter.current())return;
+  // Conserver les saisies de la fenêtre obsolète pour un export manuel.
+  conflict=true;
+  saveStatus();
+});
 function checkPromotion() {
   if (S.broken) return;
   const u = S.j.who, ev0 = E.evolution(S.j.profiles[u], u), vu = S.seen[u];
   if (typeof vu === 'number' && E.rangFranchi(vu, ev0.rang)) S.promo = { u, rang: ev0.rang };
   if (ev0.rang > (typeof vu === 'number' ? vu : -1)) setSeen({ ...S.seen, [u]: ev0.rang });
 }
-function commit(next) { if (S.broken) return; S.j = next; persist(); checkPromotion(); }
+function commit(next) { if (S.broken||conflict||restoring) return; S.j = next; persist(); }
 function save(next) { commit(next); render(); }
 
 const j = () => S.j;
@@ -146,19 +182,27 @@ function signal() { beep(); vibrate(); }
 
 async function wake(on) {
   try {
-    if (on && S.j.awake && 'wakeLock' in navigator) { S.wake = S.wake || await navigator.wakeLock.request('screen'); }
+    if (on && S.j.awake && !document.hidden && 'wakeLock' in navigator && !S.wake && !S.waking) {
+      S.waking=true;
+      try {
+        const lock=await navigator.wakeLock.request('screen');
+        if(document.hidden || !['tempo','duo'].includes(S.page) || !S.j.awake){await lock.release();return;}
+        S.wake=lock;lock.onrelease=()=>{if(S.wake===lock)S.wake=null;};
+      } finally {S.waking=false;}
+    }
     else if (!on && S.wake) { S.wake.release(); S.wake = null; }
   } catch (e) { /* refusé */ }
 }
 
 function tick() {
+  if(conflict||restoring||S.broken)return;
   const now = Date.now();
   S.now = now;
   const next = E.expired(S.j, now);
   if (next !== S.j) {
-    const rests = S.j.profiles.map(p => E.pRun(p).timer).filter(t => t && t.rest);
+    const rests = S.j.profiles.map((p,u)=>({u,t:E.pRun(p).timer})).filter(({t})=>t?.rest && E.left(t,now)===0);
     S.j = next; persist();
-    if (rests.length) { signal(); toast('Repos terminé'); if (document.hidden) notifyRest(); }
+    if (rests.length) { signal(); toast('Repos terminé'); if (document.hidden) for(const {u,t} of rests) notifyRest(u,t); }
     if (!document.hidden) render();
     return;
   }
@@ -187,23 +231,21 @@ function voiceCount(now) {
   } catch (e) { /* voix indisponible */ }
 }
 function notifyState() { return 'Notification' in window ? Notification.permission : 'unsupported'; }
-function pushNote(title, body, tag) {
+async function pushNote(title,body,tag) {
   try {
-    const n = new Notification(title, { body, tag, icon: 'img/' + (S.j.who ? 'laura' : 'ottman') + '.webp', badge: 'img/' + (S.j.who ? 'laura' : 'ottman') + '.webp' });
-    n.onclick = () => { try { window.focus(); n.close(); } catch (e) { /* rien */ } };
+    const options={body,tag,icon:'icons/icon-192.png'};
+    const registration=await navigator.serviceWorker?.getRegistration();
+    if(registration?.active) await registration.showNotification(title,options);
+    else {
+      const n=new Notification(title,options);
+      n.onclick=()=>{window.focus();n.close();};
+    }
     return true;
-  } catch (e) { return false; }
+  }catch{return false;}
 }
-function notifyRest() {
-  if (!S.restNotes || notifyState() !== 'granted') return;
-  const p = prof(), d = day(), r = run(), id = E.curDay(S.j) ?? 0, u = S.j.who;
-  const t = r.timer;
-  if (!t || !t.rest) return;
-  const key = 'rest:' + u + ':' + t.deadline;
-  if (notifyRest.last === key) return;
-  notifyRest.last = key;
-  const step = d.steps[Math.min(E.pos(r), d.steps.length - 1)];
-  pushNote(P.ATHLETES[u] + ' · Repos terminé', step.name + ' · ' + P.stepLabel(d.at(step.index), step), 'titan-rest-' + u);
+function notifyRest(u,t) {
+  if(!S.restNotes || notifyState()!=='granted')return;
+  pushNote('Titan · Repos terminé','Retourne à ta séance quand tu es prêt.','titan-rest-'+u+'-'+t.deadline);
 }
 function extendRest(t, now) {
   const rem = Math.min(14400, E.left(t, now) + 15);
@@ -378,20 +420,25 @@ function homeView() {
   v += `<button class="statline row" data-act="goto" data-p="week" aria-label="Ouvrir mon suivi" style="width:100%;text-align:left">${T(comptees + '/4 séances', 14, '#fff', true)}<span class="seg4">`;
   for (let i = 0; i < 4; i++) v += `<i class="${wk?.sessions?.[i] && E.comptee(P.PLAN[u][i], wk.sessions[i]) ? 'on' : ''}"></i>`;
   v += `</span>${T('Suivi  ›', 14, ac, true)}</button>`;
+  for(const [i,other] of Object.entries(wk?.sessions||{})){
+    if(+i!==p.d && other.started>0 && !E.done(other))v+=`<button class="link" data-act="resumeother" data-d="${i}">Reprendre 0${+i+1} · ${esc(P.PLAN[u][i].at(E.pos(other)).name)}</button>`;
+  }
   if (r.started > 0 && !E.done(r)) {
     const at = Math.min(E.pos(r), d.steps.length - 1);
     const cur = d.steps[at], ce = d.at(at);
+    const last=Math.max(-1,...Object.keys(r.logs).map(Number));
+    const previous=last<0?'Aucune série validée':'Validé · '+d.at(last).name+' · '+P.stepLabel(d.at(last),d.steps[last]);
     const caption = r.timer ? E.timerCaption(r.timer, S.now) : 'Étape ' + (E.pos(r) + 1) + ' sur ' + d.steps.length;
     v += `<button class="resume" data-act="start" style="background:${rgba(ac, .11)}"><span class="play">${ic('play')}</span>`
-      + `<span class="grow"><span style="display:block">${T(ce.name + ' · ' + P.stepLabel(ce, cur), 15, '#fff', true)}</span>`
+      + `<span class="grow"><span style="display:block">${T(P.ATHLETES[u]+" · "+previous,13,"var(--soft)")}<br>${T(ce.name + ' · ' + P.stepLabel(ce, cur), 15, '#fff', true)}</span>`
       + `<span style="display:block">${T(caption, 14, ac, true)}</span></span></button><div style="height:8px"></div>`;
   }
   v += `<div class="row"><span class="grow">${T(d.main.length + ' exercices', 21, '#fff', true)}</span><button class="link" data-act="sheet" data-s="plan">Tout voir</button></div>`;
   d.main.forEach(e => { v += exerciseLine(d.exercises.indexOf(e), e); });
   v += '<div style="height:8px"></div>' + T('Échauffement et retour au calme inclus', 13, 'var(--soft)') + '<div style="height:8px"></div></div>';
   let tail = '<div class="cta">';
-  if (comptees === 4) tail += `<button class="link" data-act="nextweek">Passer à la semaine ${(p.w + 1) % 8 + 1} sur 8  ›</button><div style="height:6px"></div>`;
-  tail += `<button class="action" data-act="start">${E.done(r) ? ic('check') : ic('play')}<span>${E.done(r) ? 'Voir ma séance' : r.started > 0 ? 'Reprendre la séance' : 'Démarrer la séance'}</span></button></div>` + dockHtml('home');
+  if (comptees === 4 && p.w<799) tail += `<button class="link" data-act="nextweek">Passer à la semaine ${(p.w + 1) % 8 + 1} sur 8  ›</button><div style="height:6px"></div>`;
+  tail += `<button class="action" data-act="start">${E.done(r) ? ic('check') : ic('play')}<span>${E.done(r) ? 'Voir ma séance' : r.started > 0 ? 'Reprendre la séance' : 'Démarrer avec '+P.ATHLETES[u]}</span></button></div>` + dockHtml('home');
   return { top, view: v, tail };
 }
 
@@ -578,7 +625,7 @@ function weekView() {
         ? `<span class="num done">${ic('check')}</span>`
         : `<span class="num">${T('0' + (i + 1), 14, r.started > 0 ? ac : 'var(--soft)', true)}</span>`)
       + `<span class="grow"><span style="display:block">${T(d.cleanTitle(), 16, '#fff', true)}</span>`
-      + `<span style="display:block">${T(E.status(r) + ' · ' + E.efforts(Object.keys(r.logs ?? {}).length) + (r.effort > 0 ? ' · Effort ' + r.effort + '/10' : ''), 14, 'var(--soft)')}</span></span>`
+      + `<span style="display:block">${T(E.sessionState(d,r) + ' · ' + E.efforts(Object.keys(r.logs ?? {}).length) + (r.effort > 0 ? ' · Effort ' + r.effort + '/10' : ''), 14, 'var(--soft)')}</span></span>`
       + T('›', 24, '#fff') + '</button><hr>';
   });
   v += '<div style="height:12px"></div>';
@@ -608,7 +655,7 @@ function cycleXp(e, wk) {
   const cur = wk % 8;
   const vide = cyc.sum === 0 && cyc.values.every(v => v == null);
   let h = T('Le cycle en cours', 19, '#fff', true);
-  h += `<div style="display:block">${T('Cumul des 8 semaines du cycle · ' + cyc.sum + ' XP · plafond 205 XP par semaine', 13, 'var(--soft)')}</div><div style="height:10px"></div>`;
+  h += `<div style="display:block">${T('Cumul jusqu’à S' + (cur+1) + ' · ' + cyc.sum + ' XP · plafond 205 XP par semaine', 13, 'var(--soft)')}</div><div style="height:10px"></div>`;
   if (vide) h += T('Le cycle commence avec ta première séance.', 14, 'var(--soft)');
   else {
     h += '<div class="chart8">';
@@ -643,6 +690,8 @@ function evolutionView() {
   const top = topBar({ back: true, end: '' });
   const sn = E.semaineAtteinte(e, e.xp - e.xpNiveau);
   let v = '<div class="pad">' + T('Mon évolution', 30, '#fff', true) + '<div style="height:10px"></div>';
+  v += `<div class="tabs"><button data-act="ranktab" aria-pressed="${!S.season}">Rang</button><button data-act="seasontab" aria-pressed="${!!S.season}">Saison</button></div>`;
+  if(S.season) return {top,view:v+overview(S.j,S.selectedWeek,S.xpOpen)+'</div>',tail:''};
   v += `<div class="card"><div class="row" style="align-items:center">${K.portraitSceau(u, e.rang, 108)}<span style="width:14px;flex:none"></span>`
     + `<span class="grow"><span class="disp" style="display:block;font-size:34px;line-height:38px;color:#fff">${esc(skin.nom.toUpperCase())}</span>`
     + `<span style="display:block">${T('Niveau ' + e.niveau + ' · ' + e.xp + ' XP', 15, skin.clair, true)}</span><span style="display:block;height:8px"></span>`
@@ -674,6 +723,10 @@ function settingsView() {
   const ac = accent();
   let v = '<div class="pad">' + T('Réglages', 30, '#fff', true) + '<div style="height:12px"></div>';
   v += '<div class="card">';
+  if(!matchMedia('(display-mode: standalone)').matches && !navigator.standalone) {
+    v+=S.installEvt?'<button class="action" data-act="install">Installer Titan</button>':
+      '<p>'+T('Installation · Sur iPhone, ouvre Partager dans Safari puis Sur l’écran d’accueil. Sur Android, utilise Installer dans le menu du navigateur.',14,'var(--soft)')+'</p>';
+  }
   [['sound', 'Signal sonore'], ['vibration', 'Vibrations'], ['awake', 'Écran allumé pendant l’effort']].forEach(([k, title]) => {
     v += `<div class="setrow"><span class="grow">${T(title, 15, '#fff')}</span>${sw(k, S.j[k])}</div>`;
   });
@@ -700,7 +753,7 @@ function settingsView() {
   v += '<div style="height:12px"></div>';
   v += `<div style="display:block">${T('Les fichiers JSON de Titan P3 contiennent des données personnelles en clair. Conserve-les dans un emplacement privé.', 14, 'var(--soft)')}</div>`;
   v += '<div style="height:24px"></div>' + T('Titan · Programme 3', 17, '#fff', true);
-  v += `<div style="display:block">${T('Coach Adrien Selva · Version 1.6.2 — version web', 14, 'var(--soft)')}</div>`;
+  v += `<div style="display:block">${T('Coach Adrien Selva · Version 1.7.0 — version web', 14, 'var(--soft)')}</div>`;
   v += `<div style="display:block">${T('Verre LiquidDroid Portable · NiladriHazra · Apache 2.0', 13, 'var(--soft)')}</div>`;
   v += `<div style="display:block"><button class="link" data-act="sheet" data-s="licenses" style="margin-left:-12px">Licences</button></div>`;
   v += '<div style="height:24px"></div></div>';
@@ -803,6 +856,7 @@ function duoProgressHtml() {
   h += `<div style="display:block">${T('Défi duo · semaine commune · ' + P.weekShort(ch.index), 13, ac, true)}</div>`;
   if (jj.profiles[jj.who].w > ch.index) h += `<div style="display:block;padding-top:3px">${T('Le défi porte sur la semaine où vous êtes tous les deux.', 13, 'var(--soft)')}</div>`;
   h += `<div style="display:block;padding-top:5px">${T(ch.goal, 21, '#fff', true)}</div>`;
+  h+='<div>'+T('Une séance terminée avec au moins une série du bloc principal compte pour le défi.',13,'var(--soft)')+'</div>';
   const note = ch.weeks.every((w, i) => ch.counts[i] === 4) ? 'Bravo ' + P.ATHLETES[0] + ' et ' + P.ATHLETES[1] + ' ! Les huit séances sont terminées.'
     : ch.achieved ? 'Bravo ' + P.ATHLETES[0] + ' et ' + P.ATHLETES[1] + ' ! Défi relevé.'
     : remaining === 1 ? 'Il vous reste une séance pour réussir ensemble.'
@@ -854,6 +908,11 @@ function trainingView(duo) {
   const top = topBar({ back: true, end: `<button class="iconkey glass" data-act="sheet" data-s="plan" aria-label="Exercices et journal">${ic('list')}</button>` });
   let v = '<div class="pad18" style="display:flex;flex-direction:column;align-items:center">';
   if (duo) v += pairCards();
+  if(!E.done(r)&&!r.started) {
+    v+=T(P.ATHLETES[u],26,'#fff',true)+'<br>'+T(d.cleanTitle(),19)+'<br>'+T('Démarre cette séance pour valider des séries.',15,'var(--soft)');
+    if(duo)v+=duoProgressHtml();
+    return {top,view:v+'</div>',tail:`<div class="wa"><button class="action" data-act="startprofile">Démarrer avec ${P.ATHLETES[u]}</button></div>`};
+  }
   if (E.done(r)) {
     const logs = Object.keys(r.logs ?? {}).length;
     const feedback = r.effort > 0 || r.energy > 0 || (r.pain || '').trim() !== '' || (r.note || '').trim() !== '';
@@ -1221,7 +1280,7 @@ function sheetHtml(token) {
       h += `<div style="display:block">${T('Le bilan Duo inclut les notes et les mensurations des deux profils pour la même semaine.', 15, 'var(--soft)')}</div>` + sp(12);
       [0, 1].forEach(u => {
         const wk = jj.profiles[u].weeks?.[p.w] ?? null;
-        h += `<div style="display:block">${T(P.ATHLETES[u] + ' · ' + (wk == null ? 'Aucune donnée' : E.completedCount(wk) + '/4 séances'), 14, 'var(--soft)')}</div>`;
+        h += `<div style="display:block">${T(P.ATHLETES[u] + ' · ' + (wk == null ? 'Aucune donnée' : E.weekComptees(wk,u) + '/4 séances'), 14, 'var(--soft)')}</div>`;
       });
       h += sp(12) + act('Enregistrer le bilan Duo', 'exportduo', true) + clink(lnk('Partager le bilan Duo', 'shareduo'));
       h += '<div style="height:12px"></div><hr><div style="height:12px"></div>';
@@ -1348,7 +1407,7 @@ function sheetHtml(token) {
         + `<span>${T('Cycle ' + (cy + 1), 18, '#fff', true)}</span><button class="link" data-act="wcycle" data-d="1" style="margin-right:-10px">Après ›</button></div>`;
       for (let n = 0; n < 8; n++) {
         const i = cy * 8 + n, wk = p.weeks[i];
-        h += `<button class="wrow" data-act="chooseweek" data-w="${i}"><span class="grow">${T('Semaine ' + (n + 1), 17, i === p.w ? ac : '#fff', true)}<span style="display:block">${T(wk == null ? 'Aucun relevé' : E.completedCount(wk) + '/4 séances · ' + E.efforts(weekCount(wk)), 14, 'var(--soft)')}</span></span>`;
+        h += `<button class="wrow" data-act="chooseweek" data-w="${i}"><span class="grow">${T('Semaine ' + (n + 1), 17, i === p.w ? ac : '#fff', true)}<span style="display:block">${T(wk == null ? 'Aucun relevé' : E.weekComptees(wk,jj.who) + '/4 séances · ' + E.efforts(weekCount(wk)), 14, 'var(--soft)')}</span></span>`;
         if (wk?.values?.[0] != null) h += `<span style="margin-left:8px">${T(P.num(wk.values[0]) + ' kg', 15, '#fff')}</span>`;
         h += `<span style="margin-left:8px">${T(i === p.w ? '   ✓' : '   ›', 18, '#fff')}</span></button><hr>`;
       }
@@ -1364,13 +1423,16 @@ function sheetHtml(token) {
       const other = S.importRaw; if (!other) return '';
       let h = `<div style="display:block">${T('Remplacer les deux profils ?', 22, '#fff', true)}</div>`;
       other.journal.profiles.forEach((x, u) => {
+        if(!S.broken)h+='<hr><div>'+T(P.ATHLETES[u],17,ac,true)+'</div><div>'+T(preview(S.j.profiles[u],x),14,'var(--soft)')+'</div>';
         const count = Object.keys(x.weeks ?? {}).length;
         const eff = Object.values(x.weeks ?? {}).reduce((s, w2) => s + weekCount(w2), 0);
         h += `<div style="display:block">${T(P.ATHLETES[u] + ' · ' + count + ' ' + (count === 1 ? 'semaine' : 'semaines') + ' · ' + E.efforts(eff), 15, '#fff')}</div>`;
       });
-      h += sp(12) + `<div style="display:block">${T(other.broken ? 'Le fichier illisible sera conservé à part.' : 'Une copie des deux profils actuels sera conservée sur cet appareil avant le remplacement.', 15, 'var(--soft)')}</div>`;
-      if (!other.broken) h += clink(lnk('Exporter d’abord', 'exportj'));
-      h += act('Remplacer et restaurer', 'restorego') + clink(lnk('Annuler', 'cancelimport'));
+      h += sp(12) + `<div style="display:block">${T(S.broken ? 'Le fichier illisible sera conservé à part.' : 'Une copie des deux profils actuels sera conservée sur cet appareil avant le remplacement.', 15, 'var(--soft)')}</div>`;
+      if(S.restoreError) h+='<div role="alert">'+T(S.restoreError,15,ac,true)+'</div>';
+      if(S.broken) h+=clink(lnk('Exporter le fichier illisible','exportlocal'));
+      else h += clink(lnk('Exporter d’abord', 'exportj'));
+      h += act(S.restoreError?'Réessayer':'Remplacer et restaurer', 'restorego') + clink(lnk('Annuler', 'cancelimport'));
       return h;
     }
     case 'licenses': {
@@ -1448,14 +1510,15 @@ function buildPrint(duo) {
   const dateStr = new Date().toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
   let html = '<h1>Titan · Programme 3 — Bilan</h1><p class="muted">' + esc(wkLabel) + ' · ' + esc(dateStr) + '</p>';
   users.forEach(uu => {
-    const pp = S.j.profiles[uu], evv = E.evolution(pp, uu), wk = E.pWeek(pp, pp.w) ?? E.newWeek();
-    const days = P.PLAN[uu], lignes = E.detailSemaine(pp, uu, pp.w);
+    const pp = S.j.profiles[uu], evv = E.evolution(pp, uu), wk = E.pWeek(pp, prof().w) ?? E.newWeek();
+    const days = P.PLAN[uu], lignes = E.detailSemaine(pp, uu, prof().w);
     html += '<h2>' + P.ATHLETES[uu] + ' — ' + K.SKINS[evv.rang].nom + ' · Niveau ' + evv.niveau + ' · ' + evv.xp + ' XP</h2>';
     html += '<p class="muted">' + esc(E.prochaineRecompense(evv)) + ' · ' + evv.seances + ' séances comptées</p>';
+    html += '<p>'+E.weekComptees(wk,uu)+'/4 séances comptées</p>';
     html += '<table><tr><th>Séance</th><th>Statut</th><th>Efforts</th><th>Effort</th><th>Note</th></tr>';
     days.forEach((d, i) => {
       const r = wk.sessions?.[i];
-      html += '<tr><td>0' + (i + 1) + ' · ' + esc(d.cleanTitle()) + '</td><td>' + esc(E.status(r)) + '</td><td>' + (r ? Object.keys(r.logs).length : 0) + '</td><td>' + (r && r.effort ? r.effort + '/10' : '') + '</td><td>' + esc((r && r.note ? r.note : '').slice(0, 300)) + '</td></tr>';
+      html += '<tr><td>0' + (i + 1) + ' · ' + esc(d.cleanTitle()) + '</td><td>' + esc(E.sessionState(d,r)) + '</td><td>' + (r ? Object.keys(r.logs).length : 0) + '</td><td>' + (r && r.effort ? r.effort + '/10' : '') + '</td><td>' + esc((r && r.note ? r.note : '').slice(0, 300)) + '</td></tr>';
     });
     html += '</table>';
     if (lignes.length) html += '<p><b>XP de la semaine :</b> ' + lignes.map(l => esc(l[0]) + ' +' + l[1]).join(' · ') + ' → ' + lignes.reduce((a, l) => a + l[1], 0) + ' XP</p>';
@@ -1513,6 +1576,7 @@ function closeSheet() { S.sheet = null; S.sh = {}; render(); }
 function choose(d) { commit(E.expired(E.updateProfile(S.j, E.selectDay(prof(), d)), Date.now())); render(); }
 function switchTo(u) {
   if (u === S.j.who) return;
+  S.selectedWeek=null; S.xpOpen=false;
   S.now = Date.now();
   commit(E.expired({ ...S.j, who: u }, S.now));
   S.sheet = null; S.sh = {};
@@ -1520,22 +1584,22 @@ function switchTo(u) {
 }
 function start(duo) {
   const r = run();
-  if (r.started === 0) commit(E.updateRun(S.j, { ...r, started: Date.now() }));
+  if (!E.done(r)&&r.started === 0) commit(E.updateRun(S.j, { ...r, started: Date.now() }));
   go(duo ? 'duo' : 'tempo');
 }
 function log(skip) {
   const r = run();
-  if (E.done(r) || E.pos(r) >= day().steps.length) return;
+  if (!r.started || E.done(r) || E.pos(r) >= day().steps.length) return;
   save(E.updateRun(S.j, E.record(day(), r, Date.now(), skip)));
 }
 function live(actual) {
   const r = run();
-  if (E.done(r) || r.timer != null) return;
+  if (!r.started || E.done(r) || r.timer != null) return;
   save(E.updateRun(S.j, E.record(day(), r, Date.now(), false, actual)));
 }
 function nextWeek() {
   const p = prof();
-  if (E.weekComptees(E.pWeek(p, p.w), S.j.who) < 4) return;
+  if (p.w>=799 || E.weekComptees(E.pWeek(p, p.w), S.j.who) < 4) return;
   const next = E.selectWeek(p, p.w + 1);
   commit(E.expired(E.updateProfile(S.j, next), Date.now()));
   toast('Semaine ' + (next.w % 8 + 1) + ' sur 8 commencée.');
@@ -1553,6 +1617,11 @@ function abandon() {
 }
 function addPain(motif, ex) {
   const r = run();
+  if(motif==='c’est déjà le programme'){
+    const note=[r.note,ex+' — '+motif].filter(Boolean).join('\n');
+    if(note.length>2000){toast('Note pleine. Modifie le ressenti.');return;}
+    S.sheet=null;S.sh={};save(E.updateRun(S.j,{...r,note}));return;
+  }
   const line = 'à ' + today() + ' : ' + ex + ' — ' + motif + ' ;';
   const old = (r.pain || '').trimEnd();
   let pain;
@@ -1623,34 +1692,52 @@ function saveMeasurement(notesFirst) {
 }
 function importFile(input) {
   const file = input.files && input.files[0]; if (!file) return;
+  if(file.size>32000000){toast('Fichier trop volumineux.');return;}
   const reader = new FileReader();
   reader.onload = () => {
     try {
       const jj = E.normalize(JSON.parse(String(reader.result)));
-      S.importRaw = { journal: jj, broken: false };
+      S.restoreError=''; S.importRaw = { journal: jj, broken: false };
       S.sheet = 'confirmImport'; S.sh = {};
       render();
-    } catch (e) { toast('Lecture impossible. Vérifie le fichier Titan P3.'); }
+    } catch (e) { toast(e instanceof SyntaxError?'JSON illisible.':String(e.message).slice(0,170)); }
   };
   reader.onerror = () => toast('Lecture impossible. Vérifie le fichier Titan P3.');
   reader.readAsText(file);
   input.value = '';
 }
-function restoreFrom(raw) {
-  const other = S.importRaw; if (!other) return;
-  const next = E.expired(other.journal, Date.now());
-  const wasBroken = !!S.broken;
-  if (!other.broken && !wasBroken) { try { localStorage.setItem(COPY_PREFIX + today() + '-avant', E.encode(S.j)); } catch (e) { /* plein */ } }
-  if (wasBroken) { try { localStorage.removeItem(KEY + '-illisible'); } catch (e) { /* rien */ } }
-  S.sheet = null; S.importRaw = null; S.sh = {}; S.promo = null;
-  S.broken = null; S._bdKey = '';
-  S.j = next; persist(); initSeenFor(next);
-  S.page = 'home';
-  render();
-  toast(wasBroken ? 'Les deux profils ont été restaurés.' : 'Les deux profils ont été restaurés.');
+async function restoreFrom() {
+  const other=S.importRaw;
+  if (!other || restoring || conflict) return;
+  if (failed || saving) {toast('Enregistre ou exporte la saisie en attente avant de restaurer.');return;}
+  const next=E.expired(other.journal,Date.now());
+  const backup=S.broken ? {key:KEY+'-illisible',content:S.broken.raw}
+    : {key:COPY_PREFIX+today()+'-avant',content:E.encode(S.j)};
+  restoring=true; saveStatus();
+  try {
+    await journalWriter.write(E.encode(next),backup);
+  } catch(err) {
+    conflict=err instanceof Conflict;
+    S.restoreError='Restauration impossible. Libère de l’espace ou exporte le journal, puis réessaie.';
+    render();
+    return;
+  } finally { restoring=false; saveStatus(); }
+  S.sheet=null; S.importRaw=null; S.sh={}; S.promo=null; S.restoreError='';
+  S.broken=null; S._bdKey=''; S.j=next; initSeenFor(next);
+  S.page='home'; S.season=false;
+  toast('Les deux profils ont été restaurés.');
 }
 
 const ACT = {
+  reload: () => { if((!failed && !S.sheet) || confirm('Quitter la saisie locale et relire le journal ?')){failed=false;location.reload();} },
+  retry: () => persist(),
+  exportlocal: () => S.broken ? download('Titan-illisible.json', S.broken.raw, 'application/json') : exportJson(),
+  ranktab: () => {S.season=false;render();},
+  seasontab: () => {S.season=true;S.selectedWeek=prof().w;S.xpOpen=false;render();},
+  seasonweek: el => {S.selectedWeek=Number(el.dataset.w);S.xpOpen=false;render();},
+  explainxp: () => {S.xpOpen=!S.xpOpen;render();},
+  resumeother: el => {choose(+el.dataset.d);start(false);},
+  startprofile: () => start(S.page==='duo'),
   goto: el => go(el.dataset.p),
   back: () => go(S.returnPage),
   who: () => switchTo(1 - S.j.who),
@@ -1678,14 +1765,14 @@ const ACT = {
     save({ ...S.j, [k]: !S.j[k] });
   },
   motion: () => { META_D.motion = !META_D.motion; saveMeta(); render(); },
-  tryalert: () => {
+  tryalert: async () => {
     if (notifyState() === 'granted') {
-      const ok = pushNote('Titan · Repos terminé', 'Essai · ton alerte de fin de repos fonctionne.', 'titan-test');
+      const ok = await pushNote('Titan · Repos terminé', 'Essai · ton alerte de fin de repos fonctionne.', 'titan-test');
       toast(ok ? 'Alerte de fin de repos envoyée (essai).' : 'Notifications bloquées : autorise-les d’abord.');
       return;
     }
     if (notifyState() === 'default' && 'Notification' in window) {
-      Notification.requestPermission().then(r => { render(); if (r === 'granted') { const ok = pushNote('Titan · Repos terminé', 'Essai · ton alerte de fin de repos fonctionne.', 'titan-test'); toast(ok ? 'Alerte de fin de repos envoyée (essai).' : 'Notifications bloquées : autorise-les d’abord.'); } else toast('Notifications bloquées : autorise-les d’abord.'); });
+      Notification.requestPermission().then(async r => { render(); if (r === 'granted') { const ok = await pushNote('Titan · Repos terminé', 'Essai · ton alerte de fin de repos fonctionne.', 'titan-test'); toast(ok ? 'Alerte de fin de repos envoyée (essai).' : 'Notifications bloquées : autorise-les d’abord.'); } else toast('Notifications bloquées : autorise-les d’abord.'); });
       return;
     }
     toast('Notifications bloquées : autorise-les d’abord.');
@@ -1768,7 +1855,7 @@ const ACT = {
   copyopen: el => {
     try {
       const jj = E.normalize(JSON.parse(localStorage.getItem(el.dataset.k) || 'null'));
-      S.importRaw = { journal: jj, broken: false }; S.sheet = 'confirmImport'; S.sh = {}; render();
+      S.restoreError=''; S.importRaw = { journal: jj, broken: false }; S.sheet = 'confirmImport'; S.sh = {}; render();
     } catch (e) { S.sh.err = true; render(); }
   },
   cancelimport: () => { S.importRaw = null; closeSheet(); },
@@ -1936,6 +2023,7 @@ document.addEventListener('click', ev => {
   const el = ev.target.closest('[data-act]');
   if (!el) return;
   const a = el.dataset.act;
+  if(restoring || (conflict && !['exportlocal','reload'].includes(a))){ev.preventDefault();return;}
   if (SKIP_ACTS.has(a)) return;
   if (el.tagName === 'SELECT' || el.tagName === 'INPUT') return;
   ev.preventDefault();
@@ -1987,9 +2075,9 @@ initSeen();
 dailyCopy();
 loadLicenses();
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) return;
+  if (document.hidden) {wake(false);return;}
   S.now = Date.now();
-  if (S.broken) { render(); return; }
+  if (S.broken||conflict||restoring) { render(); return; }
   const updated = E.expired(S.j, S.now);
   if (updated !== S.j) { S.j = updated; persist(); }
   render();
@@ -2004,6 +2092,9 @@ if ('serviceWorker' in navigator) {
   let reloading = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!alreadyControlled || reloading) return;
+    if(failed||conflict||saving||restoring||S.sheet||['tempo','duo'].includes(S.page)||S.j.profiles.some(p=>E.pRun(p).started&&!E.done(E.pRun(p)))){
+      toast('Mise à jour prête. Elle s’appliquera à la prochaine ouverture.');return;
+    }
     reloading = true;
     location.reload();
   });

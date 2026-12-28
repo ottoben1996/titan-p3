@@ -1,10 +1,11 @@
 // Titan · Programme 3 — service worker (coque hors ligne)
-const CACHE = 'titan-p3-v3';
+// Les onglets en cours terminent leur séance sur la version qui les a ouverts.
+const CACHE = 'titan-p3-v4';
 const ASSETS = [
-  './', './index.html', './app.css', './app.js', './program.js', './engine.js',
+  './', './index.html', './app.css', './season.css', './season.js', './storage.js', './app.js', './program.js', './engine.js',
   './skins.js', './coach.js', './progress.js',
   './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png',
-  './fonts/anton.ttf', './img/ottman.webp', './img/laura.webp',
+  './fonts/anton.ttf', './img/ember.svg', './img/iris.svg',
   './img/demo/demo_cable_external_rotation_start.webp', './img/demo/demo_cable_external_rotation_peak.webp',
   './img/demo/demo_rowing_machine_start.webp', './img/demo/demo_rowing_machine_peak.webp',
   './img/demo/demo_chest_press_machine_start.webp', './img/demo/demo_chest_press_machine_peak.webp',
@@ -17,33 +18,31 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS.map(url=>new Request(url,{cache:'reload'})))));
 });
 
 self.addEventListener('activate', (e) => {
   e.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+    caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith('titan-p3-v') && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
 
-self.addEventListener('fetch', (e) => {
-  const req = e.request;
-  if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
-  if (req.mode === 'navigate') {
-    e.respondWith(
-      fetch(req).then((res) => { const copy = res.clone(); caches.open(CACHE).then((c) => c.put('./index.html', copy)); return res; })
-        .catch(() => caches.match('./index.html').then((r) => r || caches.match('./')))
-    );
-    return;
-  }
-  e.respondWith(
-    caches.match(req).then((cached) => {
-      const network = fetch(req).then((res) => {
-        if (res && res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
-        return res;
-      }).catch(() => cached);
-      return cached || network;
-    })
-  );
+self.addEventListener('notificationclick',event=>{
+  event.notification.close();
+  event.waitUntil((async()=>{
+    const tabs=await self.clients.matchAll({type:'window'});
+    const tab=tabs.find(client=>client.url.startsWith(self.registration.scope));
+    return tab?tab.focus():self.clients.openWindow(self.registration.scope);
+  })());
+});
+
+self.addEventListener('fetch',event=>{
+  const req=event.request;
+  if(req.method!=='GET'||!req.url.startsWith(self.registration.scope))return;
+  event.respondWith(caches.open(CACHE).then(async cache=>{
+    const cached=await cache.match(req.mode==='navigate'?'./index.html':req);
+    if(cached)return cached;
+    return fetch(req);
+  }));
 });
